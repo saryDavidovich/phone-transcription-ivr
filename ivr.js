@@ -1368,10 +1368,19 @@ async function presentMainMenu(call, phone) {
 
 // --- מבצע: לפני ההקלטה - לממש עכשיו את ההקלטה החינמית? (מיועדת לתכנים תורניים) ---
 // 1 = ההקלטה הזו חינם (עד מספר הדקות); 2 = במסלול הרגיל בתשלום, והזכות החינמית נשמרת להמשך היום
-async function askPromoUse(call, promoLeft) {
+// לקוח שמקבל בפקס: לשליחת הפקס יש עלות קבועה שאינה כלולה במבצע (promo_fax_fee מהשרת; 0 = לא רלוונטי)
+function promoFaxNote(customer) {
+    const fee = customer ? (parseFloat(customer.promo_fax_fee) || 0) : 0;
+    if (fee <= 0) return [];
+    return [SAY(324, 'שימו לב, לשליחת התמלול בפקס יש עלות קבועה של'), ...moneyParts(fee),
+        SAY(325, 'שאינה כלולה במבצע ומחויבת מהיתרה בארנק. בלי יתרה, הפקס לא יישלח עד לטעינת הארנק')];
+}
+
+async function askPromoUse(call, promoLeft, customer) {
     const promoMin = Math.max(1, Math.floor(promoLeft / 60));
     const ans = await call.read([
         SAY(315, 'במסגרת המבצע, ההקלטה הראשונה שלכם היום חינם, עד'), TTS(String(promoMin)), SAY(316, 'דקות'),
+        ...promoFaxNote(customer),
         SAY(323, 'ההקלטה החינמית מיועדת לתכנים תורניים בלבד. האם לממש אותה כעת? לאישור הקישו 1, להמשך במסלול הרגיל בתשלום הקישו 2'),
     ], 'tap', { max_digits: 1, digits_allowed: [1, 2] });
     return ans === '1';
@@ -1926,7 +1935,7 @@ async function handleRecording(call, phone, customer) {
     // בחר מקצועי בלי מספיק יתרה, אבל יש לו הקלטה חינם במבצע (תמלול רגיל) - מציעים לעבור לרגיל
     if (transcriptionTier === 'premium' && balance < pricePremium && customer
             && (parseInt(customer.promo_free_left, 10) || 0) > 0) {
-        const sw = await call.read([SAY(317, 'במסגרת המבצע, תמלול רגיל חינם בהקלטה הראשונה שלכם היום. לבחירה בתמלול רגיל הקישו 1, לחזרה לתפריט הראשי הקישו 0')],
+        const sw = await call.read([...promoFaxNote(customer), SAY(317, 'במסגרת המבצע, תמלול רגיל חינם בהקלטה הראשונה שלכם היום. לבחירה בתמלול רגיל הקישו 1, לחזרה לתפריט הראשי הקישו 0')],
             'tap', { max_digits: 1, digits_allowed: [0, 1] });
         if (sw !== '1') return await call.id_list_message([{ type: 'go_to_folder', data: '/' }]);
         transcriptionTier = 'gemini';
@@ -1941,11 +1950,11 @@ async function handleRecording(call, phone, customer) {
     let usePromo = promoLeft > 0;
     if (promoLeft > 0) {
         if (customer.promo_ask && !promoChosen) {
-            usePromo = await askPromoUse(call, promoLeft);       // 1 = חינם עכשיו, 2 = במסלול הרגיל בתשלום
+            usePromo = await askPromoUse(call, promoLeft, customer);   // 1 = חינם עכשיו, 2 = במסלול הרגיל בתשלום
         } else {
             const promoMin = Math.max(1, Math.floor(promoLeft / 60));
             await call.id_list_message([SAY(315, 'במסגרת המבצע, ההקלטה הראשונה שלכם היום חינם, עד'), TTS(String(promoMin)),
-                SAY(316, 'דקות')], { prependToNextAction: true });
+                SAY(316, 'דקות'), ...promoFaxNote(customer)], { prependToNextAction: true });
         }
     }
     const promoNoBalanceOk = usePromo && customer.promo_needs_balance === false;
@@ -2923,7 +2932,10 @@ async function handleQuickRecord(call, phone, customer) {
 
     // מבצע: גם בהקלטה מהירה שואלים לפני ההקלטה אם לממש עכשיו את ההקלטה החינמית
     const qPromoLeft = transcriptionTier !== 'premium' && customer ? (parseInt(customer.promo_free_left, 10) || 0) : 0;
-    const qUsePromo = qPromoLeft > 0 && customer.promo_ask ? await askPromoUse(call, qPromoLeft) : qPromoLeft > 0;
+    const qUsePromo = qPromoLeft > 0 && customer.promo_ask ? await askPromoUse(call, qPromoLeft, customer) : qPromoLeft > 0;
+    if (qPromoLeft > 0 && !customer.promo_ask && promoFaxNote(customer).length) {
+        await call.id_list_message(promoFaxNote(customer), { prependToNextAction: true });
+    }
 
     // הקלטה מיידית
     // הקלטה עם תפריט אחרי סולמית: 1 שליחה, 2 הקלטה מחדש, 3 המשך הקלטה (ראה recordWithMenu)
