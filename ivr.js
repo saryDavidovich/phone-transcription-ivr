@@ -125,6 +125,13 @@ function liveAbandonFlow(id) {
         }
     } catch (e) { console.error('liveAbandonFlow:', e.message); }
 }
+// יומן שיחות באתר (call_logs): תחילת שיחה + סיום - לדוח השיחות ול"חיוגים למערכת" בכרטיס הלקוח.
+// (נעלם בטעות ב-21/07/2026 כשהוסר router.events; עכשיו מחובר למעקב השיחות החיות, שרץ על כל בקשה מימות.)
+// ברקע בלבד - תקלה כאן לא משפיעה על השיחה. השרת מתעלם מהתחלה כפולה של אותה שיחה.
+function logCallEvent(kind, callId, phone) {
+    axios.post(`${PYTHON_URL}/api/call/${kind}`, { call_id: String(callId), phone: String(phone || '') }, { timeout: 8000 })
+        .catch(e => console.error(`call/${kind} log failed:`, e.message));
+}
 app.use((req, res, next) => { refreshSysMsgs(false); next(); });   // רשימת ההודעות (SAY) - ברקע
 
 app.use((req, res, next) => {
@@ -134,12 +141,14 @@ app.use((req, res, next) => {
         if (id) {
             if (q.hangup === 'yes') {
                 liveCalls.delete(id); liveActions.delete(id); liveJumps.delete(id);
+                logCallEvent('end', id, q.ApiPhone);
             } else {
                 const now = Date.now();
                 let c = liveCalls.get(id);
                 if (!c) {
                     c = { phone: String(q.ApiPhone || ''), start: now, stage: 'כניסה', stageSince: now, keys: [] };
                     liveCalls.set(id, c);
+                    logCallEvent('start', id, q.ApiPhone);
                 }
                 c.ext = String(q.ApiExtension || '');
                 c.path = req.path;
