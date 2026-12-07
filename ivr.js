@@ -1397,20 +1397,31 @@ async function askPromoUse(call, promoLeft, customer) {
 
 // --- צירוף המספר לחשבון באתר (services/phone_link.py בשרת) ---
 async function handlePhoneLink(call, phone, customer) {
-    liveStage(call, 'צירוף מספר לחשבון באתר');
-    const ans = await call.read([
+    // kind='login' - כניסה / הרשמה לאזור האישי שממתינה לאישור מהמספר הזה (services/portal_verify.py)
+    const login = customer.phone_link.kind === 'login';
+    liveStage(call, login ? 'אישור כניסה לאתר' : 'צירוף מספר לחשבון באתר');
+    const ans = await call.read(login ? [
+        SAY(326, 'התקבלה בקשת כניסה לאזור האישי באתר, מהמספר הזה'),
+        SAY(327, 'אם אתם נכנסים עכשיו לאתר, לאישור הקישו 1, לביטול הקישו 2'),
+    ] : [
         SAY(318, 'התקבלה בקשה מהאזור האישי באתר, לצרף את מספר הטלפון הזה לחשבון שלכם'),
         SAY(319, 'לאישור הקישו 1, לדחייה הקישו 2'),
     ], 'tap', { max_digits: 1, digits_allowed: [1, 2] });
     let result = '';
     try {
         result = (await axios.post(`${PYTHON_URL}/api/phone-link/confirm`,
-            { phone, id: customer.phone_link.id, accept: ans === '1' ? '1' : '0' })).data.result;
+            { phone, id: customer.phone_link.id, kind: login ? 'login' : 'link',
+              accept: ans === '1' ? '1' : '0' })).data.result;
     } catch (e) {
         if (isHangup(e)) throw e;
         console.error('phone link confirm error:', e.message);
     }
-    const msg = result === 'done' ? SAY(320, 'המספר צורף לחשבון בהצלחה. מעכשיו ההקלטות מהמספר הזה יופיעו גם באתר')
+    const msg = login
+        ? (result === 'done' ? SAY(328, 'האישור התקבל. אפשר לחזור לאתר, הכניסה תיפתח שם מעצמה')
+            : result === 'conflict' ? SAY(329, 'למספר הזה אי אפשר לפתוח אזור אישי באתר. לפרטים פנו אלינו')
+            : result === 'rejected' ? SAY(322, 'הבקשה בוטלה')
+            : SAY(245, 'הפעולה נכשלה'))
+        : result === 'done' ? SAY(320, 'המספר צורף לחשבון בהצלחה. מעכשיו ההקלטות מהמספר הזה יופיעו גם באתר')
         : result === 'conflict' ? SAY(321, 'המספר הזה כבר רשום אצלנו לחשבון אחר, ולכן הוא לא צורף. לפרטים כתבו לנו דרך האתר')
         : result === 'rejected' ? SAY(322, 'הבקשה בוטלה')
         : SAY(245, 'הפעולה נכשלה');
