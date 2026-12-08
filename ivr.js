@@ -512,16 +512,19 @@ async function sendRecordingOnHangup(phone, customer, recPath, callId, opts) {
     const method = customer ? customer.delivery_method : '';
     const to = method === 'fax' ? (customer.fax || '') : method === 'email' ? (customer.email || '') : '';
     if (!to) {
-        console.log('hangup after recording: no delivery target saved - recording not sent');
-        return;
+        // אין מייל/פקס שמור (בדרך כלל לקוח חדש שניתק לפני שנשאל לאן לשלוח). פעם ההקלטה פשוט אבדה
+        // (כך אבדה הקלטה של 14 דקות ב-08.12.2026). עכשיו נשלחת לאתר בלי יעד: מתומללת, נשמרת בכרטיס
+        // הלקוח, והמנהל מקבל הודעה כדי להשיג מייל/פקס ולשלוח משם.
+        console.log(`hangup after recording: no delivery target saved - sending ${recPath} to the site without a target`);
     }
     try {
         await axios.post(`${PYTHON_URL}/api/transcribe`, {
             phone,
             rec_url: yemotDownloadUrl(recPath),
             call_id: callId,
-            delivery_method: method,
+            delivery_method: to ? method : '',
             delivered_to: to,
+            no_target: !to,
             transcription_tier: opts.transcriptionTier,
             language: opts.language,
             output_language: opts.outputLanguage,
