@@ -463,14 +463,18 @@ function isTimeout(e) {
 // ורק ההמשך/ההקלטה מחדש משתמשים באותו מספר.
 // ניתוק או שתיקה ארוכה בתפריט = כמו "1" (שליחה), בדיוק כמו "לסיום נתק" היום.
 // ---------------------------------------------------------------------------
-// שם לקובץ הקלטה חדש: תאריך ושעה (שעון ישראל) + 2 ספרות אקראיות, למשל 26121300154207.
+// שם לקובץ הקלטה חדש: תאריך ושעה עד השנייה (שעון ישראל) + מונה של 3 ספרות, למשל 261213001542007.
 // בלי זה ימות ממספרת ברצף (1948.wav...), והמספר מופיע ללקוח כשם הקובץ שהוא מוריד - וחושף כמה הקלטות יש במערכת.
+// ייחודיות: המונה עולה בכל הקלטה (בשרת הזה), כך ששתי הקלטות באותה שנייה מקבלות שמות שונים ולעולם לא דורסות זו את זו.
+// אחרי הפעלה מחדש המונה מתאפס, אבל השעה כבר אחרת.
+let recNameSeq = 0;
 function newRecName() {
     const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
         timeZone: 'Asia/Jerusalem', year: '2-digit', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
     }).formatToParts(new Date()).map((x) => [x.type, x.value]));
-    return `${p.year}${p.month}${p.day}${p.hour}${p.minute}${p.second}${String(Math.floor(Math.random() * 100)).padStart(2, '0')}`;
+    recNameSeq = (recNameSeq + 1) % 1000;
+    return `${p.year}${p.month}${p.day}${p.hour}${p.minute}${p.second}${String(recNameSeq).padStart(3, '0')}`;
 }
 
 async function recordWithMenu(call, phone, customer, opts) {
