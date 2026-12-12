@@ -463,6 +463,16 @@ function isTimeout(e) {
 // ורק ההמשך/ההקלטה מחדש משתמשים באותו מספר.
 // ניתוק או שתיקה ארוכה בתפריט = כמו "1" (שליחה), בדיוק כמו "לסיום נתק" היום.
 // ---------------------------------------------------------------------------
+// שם לקובץ הקלטה חדש: תאריך ושעה (שעון ישראל) + 2 ספרות אקראיות, למשל 26121300154207.
+// בלי זה ימות ממספרת ברצף (1948.wav...), והמספר מופיע ללקוח כשם הקובץ שהוא מוריד - וחושף כמה הקלטות יש במערכת.
+function newRecName() {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Jerusalem', year: '2-digit', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+    return `${p.year}${p.month}${p.day}${p.hour}${p.minute}${p.second}${String(Math.floor(Math.random() * 100)).padStart(2, '0')}`;
+}
+
 async function recordWithMenu(call, phone, customer, opts) {
     let recPath = null;      // הנתיב שימות החזירה בהקלטה הראשונה
     let fileName = null;     // מספר הקובץ (בלי סיומת) - להמשך/הקלטה מחדש
@@ -474,6 +484,8 @@ async function recordWithMenu(call, phone, customer, opts) {
             if (fileName) {
                 recOpts.file_name = fileName;
                 recOpts.append_to_existing_file = append;
+            } else {
+                recOpts.file_name = newRecName();
             }
             const got = await call.read([intro], 'record', recOpts);
             if (!recPath) {
@@ -2127,7 +2139,7 @@ async function recordConfirmed(call, intro) {
     let fileName = null, recPath = null, prompt = intro;
     while (true) {
         const opts = { no_confirm_menu: true, save_on_hangup: false, path: '/recordings' };
-        if (fileName) { opts.file_name = fileName; opts.append_to_existing_file = false; }
+        if (fileName) { opts.file_name = fileName; opts.append_to_existing_file = false; } else { opts.file_name = newRecName(); }
         const got = await call.read([prompt], 'record', opts);
         if (!recPath) {
             recPath = (typeof got === 'string' && got) ? got : null;
