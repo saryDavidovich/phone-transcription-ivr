@@ -1371,6 +1371,13 @@ async function presentMainMenu(call, phone) {
         MSG(4),   // 004 - תפריט ראשי: הקש 1... הקש 9 (יש לעדכן בימות שגם הקש 7 קיים - כניסה עם מספר תלמיד)
     ], 'tap', { max_digits: 1, digits_allowed: allowedDigits });
 
+    // הקשה בתפריט = ניסה לעשות משהו (גם אם לא יצליח) - באתר הוא עובר מ"מתקשרים" ל"לקוחות".
+    // חוץ מ-3 (רק הסברים) ו-7 (כניסת תלמיד - שייכת למוסד). לא מחכים לתשובה.
+    if (choice && !['3', '7'].includes(choice) && !(customer && customer.active)) {
+        axios.post(`${PYTHON_URL}/api/customer/${encodeURIComponent(phone)}/active`, {}, { timeout: 5000 })
+            .catch((e) => console.error('mark active error:', e.message));
+    }
+
     if (choice === '1') {
         await handleRecording(call, phone, customer);
     } else if (choice === '4') {
