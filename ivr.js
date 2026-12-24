@@ -1267,24 +1267,7 @@ async function presentMainMenu(call, phone) {
         customer = await handlePhoneLink(call, phone, customer);
     }
 
-    const balance = customer ? parseFloat(customer.balance || 0) : 0;
-    const balanceShekel = Math.floor(balance);
-    const balanceAgorot = Math.round((balance - balanceShekel) * 100);
-
-    // בניית הקראת יתרה דינמית
-    const balanceParts = [];
-    if (balance > 0) {
-        // 003 - יתרתך היא
-        balanceParts.push(MSG(3));
-        if (balanceAgorot > 0) {
-            balanceParts.push({ type: 'text', data: `${balanceShekel} שקל ו ${balanceAgorot} אגורות` });
-        } else {
-            balanceParts.push({ type: 'text', data: `${balanceShekel} שקל` });
-        }
-    } else {
-        // 093 - אין לך עדיין יתרה בארנק. לטעינת ארנק הקש 2 ואז 1
-        balanceParts.push(MSG(93));
-    }
+    // הודעת היתרה - בכניסה לשלוחה 2 (handleOptions), לא בכניסה למערכת
 
     // בדוק הקלטות ממתינות לתשלום
     let pendingParts = [];
@@ -1337,22 +1320,39 @@ async function presentMainMenu(call, phone) {
     // העברה מהדשבורד לאחת מאפשרויות התפריט - בלי להשמיע את התפריט (ראה takeLiveJump)
     const liveJump = takeLiveJump(call);
 
-    // הודעה קולית שממתינה ללקוח (פרטית או תפוצתית) - אחרי 001 ולפני 002, בלי אפשרות לדלג
+    // הודעה קולית שממתינה ללקוח (פרטית או תפוצתית): בכניסה נשמעת רק הכרזה "יש לך הודעה ממתינה
+    // בשלוחה 9" (אחרי 001) - ההודעה עצמה בשלוחה 9. לא מעכבת: אפשר להקיש בכל רגע. ההכרזה נספרת
+    // (עד repeat_times של ההודעה) רק אם נשמעה עד הסוף בלי הקשה - מי שהקיש לפניה ישמע אותה בפעם הבאה.
     let intro = [
         ...pendingParts,  // הודעת הקלטה ממתינה לתשלום — נשמעת ראשונה, לפני הברכה
         MSG(1),   // 001 - שלום, ברוכים הבאים למערכת התמלול
     ];
+    let early = null;   // הקשה בזמן הברכה / ההכרזה = הבחירה בתפריט
     if (!liveJump) {
-        let voicePending = [];
+        let announce = [];
         try {
-            voicePending = (await axios.get(`${PYTHON_URL}/api/voice-messages/${phone}`)).data.pending || [];
+            announce = (await axios.get(`${PYTHON_URL}/api/voice-messages/${phone}`)).data.pending || [];
         } catch (e) {
             if (isHangup(e)) throw e;
             console.error('voice messages error:', e.message);
         }
-        if (voicePending.length) {
-            await playVoiceMessagesOnce(call, phone, voicePending, intro);
-            intro = [];   // הברכה כבר הושמעה יחד עם ההודעה
+        if (announce.length) {
+            const n = announce.length;
+            const annParts = n === 1 ? [SAY(331, 'יש לך הודעה ממתינה בשלוחה 9')]
+                : n === 2 ? [SAY(332, 'יש עבורך שתי הודעות ממתינות בשלוחה 9')]
+                : [TTS(`יש עבורך ${n} הודעות ממתינות בשלוחה 9`)];
+            liveStage(call, 'הכרזה על הודעה בשלוחה 9');
+            const r = await call.read([...intro, ...annParts], 'tap', {
+                max_digits: 1, digits_allowed: allowedDigits, sec_wait: 1, allow_empty: true, empty_val: 'NONE'
+            });
+            if (r === 'NONE' || r === '' || r === undefined) {
+                axios.post(`${PYTHON_URL}/api/voice-messages/announced`, { phone, ids: announce.map(m => m.id) }, { timeout: 5000 })
+                    .catch((e) => console.error('voice announced error:', e.message));
+            } else {
+                early = r;
+            }
+            intro = [];   // הברכה כבר הושמעה
+            liveStage(call, 'תפריט ראשי');
         }
     }
 
@@ -1362,11 +1362,10 @@ async function presentMainMenu(call, phone) {
            SAY(260, 'לשמיעה הקישו 1 ואז 6')]
         : [];
 
-    const choice = liveJump || await call.read([
+    const choice = liveJump || early || await call.read([
         ...intro,
         // 002 - הודעה זמנית לכניסה (הכרזת המבצע). מי שכבר מימש היום את ההקלטה החינמית - לא שומע אותה עד חצות
         ...(customer && customer.promo_used_today ? [] : [MSG(2)]),
-        ...balanceParts,
         ...replyParts,
         MSG(4),   // 004 - תפריט ראשי: הקש 1... הקש 9 (יש לעדכן בימות שגם הקש 7 קיים - כניסה עם מספר תלמיד)
     ], 'tap', { max_digits: 1, digits_allowed: allowedDigits });
@@ -1735,16 +1734,39 @@ async function handleManagerMessage(call, phone, customer, opts = {}) {
     liveStage(call, '9 · הודעה למנהל');
     if (!opts.intro) {
         // תפריט שלוחה 9: 1 = שמיעה חוזרת של הודעות מהמערכת (אם יש), 2 = הודעה למנהל, 3 = נציג
-        let voiceReplay = [], voiceBeep = null;
+        let voiceReplay = [], voiceBeep = null, voiceNew = [];
         try {
             const vd = (await axios.get(`${PYTHON_URL}/api/voice-messages/${phone}`)).data || {};
             voiceReplay = vd.replay || [];
+            voiceNew = vd.unheard || [];
             voiceBeep = vd.beep || null;
         } catch (e) {
             if (isHangup(e)) throw e;
             console.error('voice replay error:', e.message);
         }
         const hasReplay = voiceReplay.length > 0;
+        // הודעות שעוד לא נשמעו (הוכרזו בכניסה) - מושמעות מיד בכניסה לשלוחה. הקשה באמצע = דילוג
+        // לתפריט השלוחה (ואז הן לא נחשבות כנשמעו ויישארו להשמעה בפעם הבאה)
+        let skipDigit = null;
+        if (voiceNew.length) {
+            liveStage(call, '9 · הודעות חדשות');
+            const parts = [SAY(334, 'הודעות חדשות עבורך')];
+            voiceNew.forEach((m, i) => {
+                if (i && voiceBeep) parts.push({ type: 'file', data: voiceBeep });
+                parts.push(voiceMessagePart(m));
+            });
+            const r = await call.read(parts, 'tap', {
+                max_digits: 1, digits_allowed: [1, 2, 3, 4], sec_wait: 1, allow_empty: true, empty_val: 'NONE'
+            });
+            if (r === 'NONE' || r === '' || r === undefined) {
+                try {
+                    await axios.post(`${PYTHON_URL}/api/voice-messages/listened`, { phone, ids: voiceNew.map(m => m.id) });
+                } catch (e) { if (isHangup(e)) throw e; console.error('voice listened error:', e.message); }
+            } else {
+                skipDigit = r;
+            }
+            liveStage(call, '9 · הודעה למנהל');
+        }
         // אפשרות הנציג נשמעת רק כשהשלוחה בימות מוגדרת (HUMAN_AGENT_FOLDER) וגם תפריט שלוחה 9
         // החדש כבר הוקלט והועלה בקריין (232 / 233). עד אז - בדיוק כמו קודם.
         const useHuman = HUMAN_FOLDER && isRecorded(hasReplay ? 233 : 232);
@@ -1754,7 +1776,9 @@ async function handleManagerMessage(call, phone, customer, opts = {}) {
         const tzPart = [];
         const tzKey = useTz ? [4] : [];
         let c = '2';
-        if (useHuman) {
+        if (skipDigit && (skipDigit !== '1' || hasReplay) && (skipDigit !== '3' || useHuman) && (skipDigit !== '4' || useTz)) {
+            c = skipDigit;   // הקיש בחירה כבר בזמן ההודעות
+        } else if (useHuman) {
             c = await call.read([hasReplay
                     ? SAY(233, 'לשמיעה חוזרת של ההודעות מהמערכת הקישו 1, להשארת הודעה למנהל הקישו 2, לשיחה עם נציג הקישו 3')
                     : SAY(232, 'להשארת הודעה למנהל הקישו 2, לשיחה עם נציג הקישו 3'), ...tzPart],
@@ -2671,10 +2695,23 @@ async function excelRecord(call, phone, customer, t, mode) {
     ]);
 }
 
-async function handleOptions(call, phone) {
+// הודעת היתרה - נשמעת בכניסה לשלוחה 2 (לפני כן נשמעה בכניסה למערכת)
+async function balanceParts(phone) {
+    let balance = 0;
+    try { balance = parseFloat((await axios.get(`${PYTHON_URL}/api/customer/${phone}`)).data.balance || 0) || 0; }
+    catch (e) { if (isHangup(e)) throw e; console.error('balance error:', e.message); }
+    if (balance <= 0) return [SAY(330, 'אין לך עדיין יתרה בארנק')];
+    const sh = Math.floor(balance), ag = Math.round((balance - sh) * 100);
+    // 003 - יתרתך היא
+    return [MSG(3), { type: 'text', data: ag > 0 ? `${sh} שקל ו ${ag} אגורות` : `${sh} שקל` }];
+}
+
+async function handleOptions(call, phone, opts = {}) {
     liveStage(call, '2 · אפשרויות');
+    // בכניסה לשלוחה - קודם היתרה. בחזרה לתפריט השלוחה מתוך תת-תפריט - בלי לחזור עליה
+    const bal = opts.noBalance ? [] : await balanceParts(phone);
     // 027 - לטעינת ארנק הקש 1, לעדכון פרטים הקש 2, לשמיעת מחירון הקש 3, לחזרה הקש 0
-    const choice = await call.read([MSG(27)], 'tap', { max_digits: 1, digits_allowed: [0, 1, 2, 3] });
+    const choice = await call.read([...bal, MSG(27)], 'tap', { max_digits: 1, digits_allowed: [0, 1, 2, 3] });
 
     if (choice === '1') {
         await handleTopUp(call, phone);
@@ -2835,7 +2872,7 @@ async function handleUpdateDetails(call, phone) {
         await handleDefaultSettings(call, phone, customer);
         return await handleUpdateDetails(call, phone);
     } else {
-        await handleOptions(call, phone);
+        await handleOptions(call, phone, { noBalance: true });
     }
 }
 
