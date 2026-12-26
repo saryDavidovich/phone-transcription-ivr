@@ -1364,8 +1364,9 @@ async function presentMainMenu(call, phone) {
 
     const choice = liveJump || early || await call.read([
         ...intro,
-        // 002 - הודעה זמנית לכניסה (הכרזת המבצע). מי שכבר מימש היום את ההקלטה החינמית - לא שומע אותה עד חצות
-        ...(customer && customer.promo_used_today ? [] : [MSG(2)]),
+        // 002 - הודעה זמנית לכניסה (הכרזת המבצע): רק כשמסומן בהגדרות באתר (ברירת המחדל - לא נשמעת).
+        // מי שכבר מימש היום את ההקלטה החינמית - לא שומע אותה עד חצות
+        ...(!ivrFlag('intro002') || (customer && customer.promo_used_today) ? [] : [MSG(2)]),
         ...replyParts,
         MSG(4),   // 004 - תפריט ראשי: הקש 1... הקש 9 (יש לעדכן בימות שגם הקש 7 קיים - כניסה עם מספר תלמיד)
     ], 'tap', { max_digits: 1, digits_allowed: allowedDigits });
@@ -2438,6 +2439,10 @@ async function refreshSysMsgs(force) {
     } catch (e) {
         console.error('system messages refresh error:', e.message);
     }
+}
+// מתג כללי מההגדרות באתר (מגיע יחד עם נוסחי ההודעות, מתעדכן פעם בדקה). ברירת מחדל - כבוי
+function ivrFlag(name) {
+    return !!(sysMsgs._flags && sysMsgs._flags[name]);
 }
 // האם להודעה הזו כבר הועלתה הקלטה (מהקריין בממשק)
 function isRecorded(num) {
