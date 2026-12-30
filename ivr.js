@@ -1423,7 +1423,8 @@ async function presentMainMenu(call, phone) {
     // הקשה בתפריט = ניסה לעשות משהו (גם אם לא יצליח) - באתר הוא עובר מ"מתקשרים" ל"לקוחות".
     // חוץ מ-3 (רק הסברים) ו-7 (כניסת תלמיד - שייכת למוסד). לא מחכים לתשובה.
     if (choice && !['3', '7'].includes(choice) && !(customer && customer.active)) {
-        axios.post(`${PYTHON_URL}/api/customer/${encodeURIComponent(phone)}/active`, {}, { timeout: 5000 })
+        // הסיבה נשמרת בכרטיס הלקוח ("למה הוא לקוח") - איזה מקש הקיש בתפריט הראשי
+        axios.post(`${PYTHON_URL}/api/customer/${encodeURIComponent(phone)}/active`, { choice }, { timeout: 5000 })
             .catch((e) => console.error('mark active error:', e.message));
     }
 
