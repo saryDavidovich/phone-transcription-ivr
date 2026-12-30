@@ -499,9 +499,18 @@ async function recordWithMenu(call, phone, customer, opts) {
             }
             if (!fileName) return recPath;   // לא הצלחנו לזהות את שם הקובץ - שולחים כמו פעם
 
+            // סיכום AI (אם פתוח ללקוח, לא בטבלת אקסל): 4 = שליחה עם סיכום (או בלי - אם הסיכום הוא ברירת המחדל שלו)
+            const ai = (customer && customer.ai_summary) || {};
+            const aiOpt = !!ai.allowed && opts.transcriptionTier !== 'excel';
             const choice = await call.read([
-                MSG(150)  // 150 - לשמירת ההקלטה ושליחה לתמלול הקישו 1, להקלטה מחדש הקישו 2, להמשך ההקלטה הקישו 3
-            ], 'tap', { max_digits: 1, digits_allowed: [1, 2, 3], timeout: 120000 });
+                MSG(150),  // 150 - לשמירת ההקלטה ושליחה לתמלול הקישו 1, להקלטה מחדש הקישו 2, להמשך ההקלטה הקישו 3
+                ...(aiOpt ? [ai.default ? SAY(336, 'לשליחה בלי סיכום בינה מלאכותית הקישו 4')
+                                        : SAY(335, 'לשליחה עם סיכום בינה מלאכותית הקישו 4')] : [])
+            ], 'tap', { max_digits: 1, digits_allowed: aiOpt ? [1, 2, 3, 4] : [1, 2, 3], timeout: 120000 });
+            if (choice === '4' && aiOpt) {
+                opts.summary = !ai.default;
+                return recPath;
+            }
 
             if (choice === '2') {
                 append = false;
@@ -545,7 +554,8 @@ async function sendRecordingOnHangup(phone, customer, recPath, callId, opts) {
             language: opts.language,
             output_language: opts.outputLanguage,
             excel_template_id: opts.excelTemplateId,
-            excel_mode: opts.excelMode
+            excel_mode: opts.excelMode,
+            summary: opts.summary
         });
         console.log(`hangup after recording: sent ${recPath} for transcription`);
     } catch (err) {
@@ -603,6 +613,9 @@ async function handleDocuments(call, phone) {
     }
 
     const docs = data.docs;
+    let aiAllowed = false;
+    try { aiAllowed = !!((await axios.get(`${PYTHON_URL}/api/customer/${phone}`)).data.ai_summary || {}).allowed; }
+    catch (e) { if (isHangup(e)) throw e; }
     let i = 0;
     let note = null;
     let play = false;
@@ -610,7 +623,7 @@ async function handleDocuments(call, phone) {
         const d = docs[i];
         const canPlay = !!d.play_path;   // רק הקלטה מהטלפון (קיימת בימות) - לא קבצי מייל/דרייב/כתב-יד
         const parts = [];
-        if (note) parts.push(MSG(note));
+        if (note) parts.push(typeof note === 'object' ? note : MSG(note));
         note = null;
         if (play) {
             parts.push({ type: 'file', data: d.play_path });   // ההקלטה עצמה; הקשה עוצרת ומפעילה את הבחירה
@@ -621,9 +634,16 @@ async function handleDocuments(call, phone) {
         // 181 - (הקלטה) לשמיעת ההקלטה הקישו 4, לקבלת המסמך שוב 1, הבא 2, הקודם 3, חזרה 0
         // 162 - (שאר המסמכים) לקבלת המסמך שוב הקישו 1, הבא 2, הקודם 3, חזרה לתפריט הראשי 0
         parts.push(MSG(canPlay ? 181 : 162));
-        const choice = await call.read(parts, 'tap', {
-            max_digits: 1, digits_allowed: canPlay ? [0, 1, 2, 3, 4] : [0, 1, 2, 3]
-        });
+        // סיכום AI להקלטה (אם פתוח ללקוח): 5
+        const canSum = d.type === 'recording' && aiAllowed;
+        if (canSum) parts.push(d.has_summary ? SAY(342, 'לקבלת סיכום הבינה המלאכותית שוב למייל הקישו 5')
+                                             : SAY(337, 'ליצירת סיכום בינה מלאכותית להקלטה הזו הקישו 5'));
+        const digits = (canPlay ? [0, 1, 2, 3, 4] : [0, 1, 2, 3]).concat(canSum ? [5] : []);
+        const choice = await call.read(parts, 'tap', { max_digits: 1, digits_allowed: digits });
+        if (choice === '5' && canSum) {
+            note = await requestSummary(call, phone, d);
+            continue;
+        }
 
         if (choice === '4' && canPlay) {
             play = true;
@@ -643,6 +663,35 @@ async function handleDocuments(call, phone) {
             return;
         }
         note = await resendDocument(call, phone, d);
+    }
+}
+
+// שלוחה 8 ← 5: סיכום AI להקלטה. קיים - נשלח שוב למייל בחינם; אין - מקריאים מחיר ומאשרים (1), נוצר ברקע ונשלח למייל.
+// מחזיר הודעה (מספר או חלק להשמעה) לפני חזרה לתפריט המסמך
+async function requestSummary(call, phone, d) {
+    const url = `${PYTHON_URL}/api/customer/${phone}/documents/summary`;
+    let r;
+    try {
+        r = (await axios.post(url, { id: d.id })).data;
+        if (r.status === 'needs_confirm') {
+            const ok = await call.read([
+                SAY(338, 'יצירת הסיכום עולה'), ...moneyParts(r.cost),
+                MSG(166)                           // 166 - לאישור הקישו 1, לביטול וחזרה הקישו 2
+            ], 'tap', { max_digits: 1, digits_allowed: [1, 2] });
+            if (ok !== '1') return 169;           // 169 - השליחה בוטלה
+            r = (await axios.post(url, { id: d.id, confirm: 1 })).data;
+        }
+    } catch (e) {
+        if (isHangup(e)) throw e;
+        console.error('summary request error:', e.message);
+        return 173;                                // 173 - השליחה נכשלה, נסו שוב מאוחר יותר
+    }
+    switch (r && r.status) {
+        case 'queued': d.has_summary = true; return SAY(343, 'הסיכום בהכנה ויישלח למייל שלכם בעוד כחצי דקה');
+        case 'sent': return 163;                                   // 163 - נשלח למייל
+        case 'no_balance': return SAY(344, 'אין מספיק יתרה ליצירת הסיכום');
+        case 'no_email': return SAY(345, 'אין כתובת מייל בחשבון לשליחת הסיכום. אפשר לעדכן מייל בשלוחה 2');
+        default: return 173;
     }
 }
 
@@ -2082,7 +2131,8 @@ async function handleRecording(call, phone, customer) {
 
     // 023 - השאר את הודעתך לאחר הצליל, לסיום הקש סולמית או נתק
     // הקלטה עם תפריט אחרי סולמית: 1 שליחה, 2 הקלטה מחדש, 3 המשך הקלטה (ראה recordWithMenu)
-    const recPath = await recordWithMenu(call, phone, customer, { transcriptionTier, language, outputLanguage });
+    const recOpts = { transcriptionTier, language, outputLanguage };
+    const recPath = await recordWithMenu(call, phone, customer, recOpts);
 
     console.log('recPath received:', recPath);
 
@@ -2132,7 +2182,8 @@ async function handleRecording(call, phone, customer) {
             transcription_tier: transcriptionTier,
             language: language,
             output_language: outputLanguage,
-            use_promo: promoLeft > 0 ? usePromo : undefined
+            use_promo: promoLeft > 0 ? usePromo : undefined,
+            summary: recOpts.summary   // סיכום AI שנבחר בתפריט הסולמית (אחרת - ברירת המחדל של הלקוח, בשרת)
         });
     } catch (e) {
         console.error('transcribe error:', e.message);
@@ -2920,17 +2971,22 @@ async function handleDefaultSettings(call, phone, customer) {
         allowedChoices = [0, 1, 2, 3];
     }
 
+    // סיכום AI בכל הקלטה (אם פתוח ללקוח): מצב נוכחי + "לשינוי הקישו 4"
+    const aiAllowed = !!(customer && customer.ai_summary && customer.ai_summary.allowed);
     const choice = await call.read([
         MSG(85), // ברירת המחדל הנוכחית שלך היא
         { type: 'text', data: summaryText },
+        ...(aiAllowed ? [currentDefaults.summary ? SAY(339, 'עם סיכום בינה מלאכותית בכל הקלטה') : SAY(340, 'בלי סיכום בינה מלאכותית')] : []),
         isPremium ? MSG(91) : MSG(86),
         // 091 - לשינוי סוג תמלול הקש 1, לשינוי שפת פלט הקש 3, לחזרה הקש 0
         // 086 - לשינוי סוג תמלול הקש 1, לשינוי שפת הקלטה הקש 2, לשינוי שפת פלט הקש 3, לחזרה הקש 0
-    ], 'tap', { max_digits: 1, digits_allowed: allowedChoices });
+        ...(aiAllowed ? [SAY(341, 'להפעלה או כיבוי של סיכום בינה מלאכותית בכל הקלטה הקישו 4')] : []),
+    ], 'tap', { max_digits: 1, digits_allowed: aiAllowed ? allowedChoices.concat([4]) : allowedChoices });
 
     if (choice === '0') return;
 
     let newDefaults = { ...currentDefaults };
+    if (choice === '4' && aiAllowed) newDefaults.summary = !currentDefaults.summary;
 
     if (choice === '1') {
         // שינוי סוג תמלול
@@ -3027,7 +3083,8 @@ async function handleQuickRecord(call, phone, customer) {
 
     // הקלטה מיידית
     // הקלטה עם תפריט אחרי סולמית: 1 שליחה, 2 הקלטה מחדש, 3 המשך הקלטה (ראה recordWithMenu)
-    const recPath = await recordWithMenu(call, phone, customer, { transcriptionTier, language, outputLanguage });
+    const recOpts = { transcriptionTier, language, outputLanguage };
+    const recPath = await recordWithMenu(call, phone, customer, recOpts);
 
     let fullRecUrl = recPath;
     if (recPath && !recPath.startsWith('http')) {
@@ -3063,7 +3120,8 @@ async function handleQuickRecord(call, phone, customer) {
             phone, rec_url: fullRecUrl, call_id: call.ApiCallId,
             delivery_method: deliveryMethod, delivered_to: deliveredTo,
             transcription_tier: transcriptionTier, language, output_language: outputLanguage,
-            use_promo: qPromoLeft > 0 ? qUsePromo : undefined
+            use_promo: qPromoLeft > 0 ? qUsePromo : undefined,
+            summary: recOpts.summary
         });
     } catch (e) {
         console.error('quick record transcribe error:', e.message);
